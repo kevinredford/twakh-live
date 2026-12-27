@@ -28,7 +28,9 @@ const VOD_DOMAINS = [
 	"https://d1mhjrowxxagfy.cloudfront.net",
 	"https://ddacn6pr5v0tl.cloudfront.net",
 	"https://d3aqoihi2n8ty8.cloudfront.net",
-	"https://d3fi1amfgojobc.cloudfront.net"
+	"https://d3fi1amfgojobc.cloudfront.net",
+	"https://d2vi6trrdongqn.cloudfront.net",
+	"https://d3stzm2eumvgb4.cloudfront.net"
 ];
 const OUTPUT_DIR_ENV = "TWITCH_DLP_OUTPUT_DIR";
 const ARCHIVE_ENV = "TWITCH_DLP_ARCHIVE";
@@ -2107,6 +2109,15 @@ const getVideoFormatsByThumbUrl = (broadcastType, videoId, thumbUrl) => {
 };
 
 //#endregion
+//#region src/utils/broadcastCoversStream.ts
+const broadcastCoversStream = ({ broadcastCreatedMs, lengthSeconds, streamStartMs }) => {
+	if (!Number.isFinite(broadcastCreatedMs)) return false;
+	if (!Number.isFinite(streamStartMs)) return false;
+	if (typeof lengthSeconds !== "number" || !Number.isFinite(lengthSeconds)) return false;
+	return broadcastCreatedMs + lengthSeconds * 1e3 > streamStartMs;
+};
+
+//#endregion
 //#region src/utils/getLiveVideoInfo.ts
 const getLiveVideoInfo = async (streamMeta, channelLogin) => {
 	let formats = [];
@@ -2116,17 +2127,34 @@ const getLiveVideoInfo = async (streamMeta, channelLogin) => {
 	const edges = broadcasts?.videos?.edges;
 	const broadcast = edges?.[0]?.node;
 	const startTimestampMs = new Date(streamMeta.stream.createdAt).getTime();
-	if (broadcast && startTimestampMs <= new Date(broadcast.createdAt).getTime()) {
-		let videoMeta;
-		[formats, videoMeta] = await Promise.all([getVideoFormats(broadcast.id), getVideoMetadata(broadcast.id)]);
-		if (videoMeta) videoInfo = getVideoInfoByVideoMeta(videoMeta);
+	if (broadcast) {
+		const broadcastCreatedMs = new Date(broadcast.createdAt).getTime();
+		let videoMeta = null;
+		let isStreamVideo = startTimestampMs <= broadcastCreatedMs;
+		if (!isStreamVideo) {
+			videoMeta = await getVideoMetadata(broadcast.id);
+			isStreamVideo = broadcastCoversStream({
+				broadcastCreatedMs,
+				lengthSeconds: videoMeta?.lengthSeconds,
+				streamStartMs: startTimestampMs
+			});
+			console.warn(`[live-from-start] Latest video v${broadcast.id} was created ${broadcast.createdAt}, the stream started ${streamMeta.stream.createdAt}: ` + (isStreamVideo ? "the video is still being recorded, using it" : "it belongs to an earlier stream"));
+		}
+		if (isStreamVideo) {
+			if (videoMeta) formats = await getVideoFormats(broadcast.id);
+			else [formats, videoMeta] = await Promise.all([getVideoFormats(broadcast.id), getVideoMetadata(broadcast.id)]);
+			if (videoMeta) videoInfo = getVideoInfoByVideoMeta(videoMeta);
+		}
 	}
 	const checkPrivateVod = startTimestampMs + 3e4 < Date.now();
 	if (checkPrivateVod && formats.length === 0) {
 		console.warn("[live-from-start] Recovering the playlist");
-		const startTimestamp = startTimestampMs / 1e3;
-		const vodPath = `${channelLogin}_${streamMeta.stream.id}_${startTimestamp}`;
-		formats = await getVideoFormatsByFullVodPath(getFullVodPath(vodPath));
+		const startTimestamp = Math.floor(startTimestampMs / 1e3);
+		for (const timestamp of [startTimestamp, startTimestamp - 1]) {
+			const vodPath = `${channelLogin}_${streamMeta.stream.id}_${timestamp}`;
+			formats = await getVideoFormatsByFullVodPath(getFullVodPath(vodPath));
+			if (formats.length > 0) break;
+		}
 		videoInfo = getVideoInfoByStreamMeta(streamMeta, channelLogin);
 	}
 	if (formats.length > 0 && videoInfo) return {
